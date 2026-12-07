@@ -69,8 +69,10 @@ def describe_molecule(mol):
         for b in mol.GetBonds()
     ]
     drawer = rdMolDraw2D.MolDraw2DSVG(400, 300)
+    opts = drawer.drawOptions()
+    rdMolDraw2D.SetDarkMode(opts)
+    opts.clearBackground = False  # transparent, so the glass card shows through
     drawer.DrawMolecule(mol)
-    drawer.FinishDrawing()
     return atoms, bonds, drawer.GetDrawingText()
 
 
