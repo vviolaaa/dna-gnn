@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Data and models
+backend/data/
+backend/checkpoints/*.pt
+
+# Node
+node_modules/
+dist/
+
+# IDE / OS
+.vscode/
+.DS_Store
