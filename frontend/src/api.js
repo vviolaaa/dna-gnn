@@ -27,3 +27,10 @@ export const predict = (smiles, model) =>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ smiles, model }),
     });
+
+export const explain = (smiles, model, dataset) =>
+  request("/explain", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ smiles, model, dataset }),
+  });

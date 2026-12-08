@@ -374,3 +374,14 @@ tbody tr:hover td { background: rgba(255, 255, 255, 0.04); }
   .sidebar.open .sb-item { height: 46px; padding: 0 18px; font-size: 14px; }
   .sidebar.open .sb-item svg { width: 22px; height: 22px; }
 }
+
+.explain { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; margin-top: 8px; }
+.explain svg { width: 100%; height: auto; }
+.exp-legend { display: flex; gap: 16px; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+.exp-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.exp-row { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+.exp-atom { width: 44px; font-family: ui-monospace, monospace; font-size: 14px; }
+.exp-track { flex: 1; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.exp-bar { height: 100%; border-radius: 4px; transition: width 0.3s; }
+.exp-row b { width: 52px; text-align: right; font-weight: 500; font-size: 14px; }
+@media (max-width: 700px) { .explain { grid-template-columns: 1fr; } }

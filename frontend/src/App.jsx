@@ -8,6 +8,7 @@ import Library from "./Library";
 import { PROPS } from "./props";
 import ResultCard from "./ResultCard";
 import History from "./History";
+import Explain from "./Explain";
 import "./App.css";
 
 const EXAMPLES = ["Етанол", "Бензол", "Нафталін", "Аспірин", "Кофеїн"];
@@ -159,6 +160,8 @@ export default function App() {
                     showSmiles={i === 0}
                   />
                 ))}
+
+                              {shown.length > 0 && <Explain result={result} datasets={shown} />}
               </div>
             )}
           </>

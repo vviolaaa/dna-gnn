@@ -5,6 +5,7 @@ import urllib.parse
 import urllib.request
 import pandas as pd
 from pathlib import Path
+from torch_geometric.data import Data
 
 import torch
 from fastapi import FastAPI, HTTPException
@@ -94,6 +95,30 @@ def draw_svg(mol, w, h):
     rdMolDraw2D.SetDarkMode(opts)
     opts.clearBackground = False  # transparent, so the glass card shows through
     drawer.DrawMolecule(mol)
+    drawer.FinishDrawing()
+    return drawer.GetDrawingText()
+
+def draw_explained(mol, contribs, w=400, h=300):
+    # color atoms by contribution: cyan raises the value, pink lowers it
+    peak = max(abs(c) for c in contribs) or 1.0
+    bg = (0.08, 0.07, 0.12)
+    colors, radii = {}, {}
+    for i, c in enumerate(contribs):
+        t = min(1.0, abs(c) / peak)
+        base = (0.43, 0.95, 1.0) if c >= 0 else (1.0, 0.48, 0.85)
+        k = 0.2 + 0.8 * t  # blend towards the dark background for weak atoms
+        colors[i] = tuple(bg[j] + (base[j] - bg[j]) * k for j in range(3))
+        radii[i] = 0.25 + 0.25 * t
+    drawer = rdMolDraw2D.MolDraw2DSVG(w, h)
+    opts = drawer.drawOptions()
+    rdMolDraw2D.SetDarkMode(opts)
+    opts.clearBackground = False
+    drawer.DrawMolecule(
+        mol,
+        highlightAtoms=list(range(mol.GetNumAtoms())),
+        highlightAtomColors=colors,
+        highlightAtomRadii=radii,
+    )
     drawer.FinishDrawing()
     return drawer.GetDrawingText()
 
@@ -305,3 +330,41 @@ def history_delete(item_id: int):
 def history_clear():
     db.clear()
     return {"ok": True}
+
+class ExplainRequest(BaseModel):
+    smiles: str
+    model: str = DEFAULT_MODEL
+    dataset: str = "esol"
+
+
+@app.post("/explain")
+def explain(req: ExplainRequest):
+    ms = MODELS.get(req.dataset)
+    if not ms or req.model not in ms:
+        raise HTTPException(404, "Модель не знайдено")
+    smiles = req.smiles.strip()
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise HTTPException(422, "Некоректний SMILES")
+    n = mol.GetNumAtoms()
+    if n < 2:
+        raise HTTPException(422, "Молекула надто мала для пояснення")
+
+    g = smiles_to_graph(smiles)
+    base = Data(x=g.x, edge_index=g.edge_index, edge_attr=g.edge_attr)
+    # the full molecule first, then n variants with one atom removed
+    variants = [base] + [
+        base.subgraph(torch.tensor([j for j in range(n) if j != i])) for i in range(n)
+    ]
+    m = ms[req.model]
+    with torch.no_grad():
+        out = m["model"](Batch.from_data_list(variants)).view(-1) * m["std"] + m["mean"]
+    full = out[0].item()
+    contribs = [full - out[i + 1].item() for i in range(n)]
+
+    return {
+        "dataset": req.dataset,
+        "prediction": full,
+        "contributions": contribs,
+        "svg": draw_explained(mol, contribs),
+    }
