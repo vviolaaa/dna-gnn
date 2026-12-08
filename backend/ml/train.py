@@ -15,21 +15,29 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MODELS = ["gcn", "gat", "gin", "gine"]
 
 
-@torch.no_grad()
-def evaluate(model, loader, mean, std):
-    model.eval()
-    preds, ys = [], []
-    for batch in loader:
-        batch = batch.to(DEVICE)
-        preds.append(model(batch).cpu() * std + mean)
-        ys.append(batch.y.cpu())
-    p = torch.cat(preds).numpy().ravel()
-    y = torch.cat(ys).numpy().ravel()
+def metrics(y, p):
     return {
         "rmse": float(np.sqrt(np.mean((p - y) ** 2))),
         "mae": float(np.mean(np.abs(p - y))),
         "r2": float(r2_score(y, p)),
     }
+
+
+@torch.no_grad()
+def predict_all(model, loader, mean, std):
+    model.eval()
+    smiles, preds, ys = [], [], []
+    for batch in loader:
+        smiles += list(batch.smiles)
+        batch = batch.to(DEVICE)
+        preds.append(model(batch).cpu() * std + mean)
+        ys.append(batch.y.cpu())
+    return smiles, torch.cat(ys).numpy().ravel(), torch.cat(preds).numpy().ravel()
+
+
+def evaluate(model, loader, mean, std):
+    _, y, p = predict_all(model, loader, mean, std)
+    return metrics(y, p)
 
 
 def run(kind, graphs, seed, epochs, lr=1e-3, batch_size=64):
@@ -56,25 +64,36 @@ def run(kind, graphs, seed, epochs, lr=1e-3, batch_size=64):
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=15)
 
+    history = {"train_loss": [], "val_rmse": []}
     best_val, best_state = float("inf"), None
     for _ in range(epochs):
         model.train()
+        total = 0.0
         for batch in train_loader:
             batch = batch.to(DEVICE)
             opt.zero_grad()
             loss = F.mse_loss(model(batch), (batch.y - mean) / std)
             loss.backward()
             opt.step()
+            total += loss.item() * batch.num_graphs
         val_rmse = evaluate(model, val_loader, mean, std)["rmse"]
         sched.step(val_rmse)
+        history["train_loss"].append(total / len(train))
+        history["val_rmse"].append(val_rmse)
         if val_rmse < best_val:
             best_val = val_rmse
             best_state = {k: v.clone() for k, v in model.state_dict().items()}
 
     model.load_state_dict(best_state)
+    smiles, y, p = predict_all(model, test_loader, mean, std)
     return {
         "val_rmse": best_val,
-        "test": evaluate(model, test_loader, mean, std),
+        "test": metrics(y, p),
+        "history": history,
+        "preds": [
+            {"smiles": s.strip(), "y": float(a), "pred": float(b)}
+            for s, a, b in zip(smiles, y, p)
+        ],
         "ckpt": {"state": best_state, "config": config, "mean": mean, "std": std},
     }
 
@@ -89,7 +108,7 @@ def main():
     graphs = load_esol()
     os.makedirs("checkpoints", exist_ok=True)
     os.makedirs("results", exist_ok=True)
-    summary = {}
+    summary, details = {}, {}
 
     for kind in args.models:
         runs = []
@@ -105,13 +124,16 @@ def main():
             }
             for m in ("rmse", "mae", "r2")
         }
-        # keep the run with the best validation score for the API
+        # the run with the best validation score is used by the API and the plots
         best = min(runs, key=lambda r: r["val_rmse"])
         best["ckpt"]["metrics"] = summary[kind]
         torch.save(best["ckpt"], os.path.join("checkpoints", f"{kind}.pt"))
+        details[kind] = {"history": best["history"], "preds": best["preds"]}
 
     with open(os.path.join("results", "esol_comparison.json"), "w") as f:
         json.dump(summary, f, indent=2)
+    with open(os.path.join("results", "esol_details.json"), "w") as f:
+        json.dump(details, f)
 
     print("\nmodel | RMSE | MAE | R2")
     for kind, s in summary.items():
