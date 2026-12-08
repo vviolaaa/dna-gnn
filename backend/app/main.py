@@ -19,6 +19,7 @@ from app.names import LIBRARY, UA_NAMES
 from ml.dataset import DATASETS, read_table
 from ml.featurize import smiles_to_graph
 from ml.models import GNN
+from app import db
 
 ROOT = Path(__file__).resolve().parent.parent
 CKPT_DIR = ROOT / "checkpoints"
@@ -42,6 +43,8 @@ PUBCHEM_CACHE = {}
 
 @app.on_event("startup")
 def load_models():
+    db.init()
+
     # checkpoint files are named <dataset>_<kind>.pt
     for path in CKPT_DIR.glob("*.pt"):
         ds, _, kind = path.stem.partition("_")
@@ -175,9 +178,19 @@ def predict(req: PredictRequest):
             }
 
     atoms, bonds, svg = describe_molecule(mol)
+    name = find_name(canon)
+    db.add(
+        smiles,
+        name,
+        req.model,
+        props.get("esol", {}).get("value"),
+        props.get("lipo", {}).get("value"),
+        Descriptors.MolWt(mol),
+    )
+
     return {
         "smiles": smiles,
-        "name": find_name(canon),
+        "name": name,
         "model": req.model,
         "mol_weight": Descriptors.MolWt(mol),
         "crippen_logp": Descriptors.MolLogP(mol),  # empirical reference, no ML
@@ -275,3 +288,20 @@ def analytics_details(dataset: str, split: str):
     if not path.exists():
         raise HTTPException(404, "Результатів для цього експерименту ще немає")
     return json.loads(path.read_text())
+
+
+@app.get("/history")
+def history(limit: int = 200):
+    return db.recent(limit)
+
+
+@app.delete("/history/{item_id}")
+def history_delete(item_id: int):
+    db.delete(item_id)
+    return {"ok": True}
+
+
+@app.delete("/history")
+def history_clear():
+    db.clear()
+    return {"ok": True}

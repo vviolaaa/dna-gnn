@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { getModels, getNames, getRandom, predict, resolveName } from "./api";
+import Sidebar from "./Sidebar";
 import Analytics from "./Analytics";
 import Decor from "./Decor";
 import GraphView from "./GraphView";
 import Library from "./Library";
 import { PROPS } from "./props";
 import ResultCard from "./ResultCard";
+import History from "./History";
 import "./App.css";
 
 const EXAMPLES = ["Етанол", "Бензол", "Нафталін", "Аспірин", "Кофеїн"];
@@ -67,106 +69,101 @@ export default function App() {
   const shown = result ? Object.keys(PROPS).filter((ds) => result.properties[ds]) : [];
 
   return (
-    <div className="app">
+    <div className="shell">
       <Decor />
-      <h1>Прогноз властивостей молекул</h1>
-      <p className="sub">Графові нейронні мережі, навчені на ESOL (розчинність) та Lipophilicity (ліпофільність)</p>
+      <Sidebar tab={tab} onTab={setTab} online={modelNames.length > 0} />
+      <main className="app">
+        <h1>Прогноз властивостей молекул</h1>
+        <p className="sub">Графові нейронні мережі, навчені на ESOL (розчинність) та Lipophilicity (ліпофільність)</p>
+        {tab === "analytics" && <Analytics onPick={(s) => open(s)} />}
+        {tab === "library" && <Library onPick={open} />}
+        {tab === "history" && <History onPick={(s) => open(s)} />}
 
-      <nav className="tabs">
-        {[["predict", "Прогноз"], ["library", "Бібліотека"], ["analytics", "Аналітика"]].map(([id, label]) => (
-          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      {tab === "analytics" && <Analytics onPick={(s) => open(s)} />}
-      {tab === "library" && <Library onPick={open} />}
-
-      {tab === "predict" && (
-        <>
-          <div className="examples">
-            <button className={`chip ${mode === "name" ? "active" : ""}`} onClick={() => setMode("name")}>
-              За назвою
-            </button>
-            <button className={`chip ${mode === "smiles" ? "active" : ""}`} onClick={() => setMode("smiles")}>
-              SMILES
-            </button>
-          </div>
-
-          <div className="controls">
-            <input
-              list={mode === "name" ? "names" : undefined}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && run()}
-              placeholder={
-                mode === "name"
-                  ? "Назва: етанол, аспірин, ibuprofen..."
-                  : "Введіть SMILES, наприклад CCO"
-              }
-            />
-            <datalist id="names">
-              {names.map((n) => <option key={n} value={n} />)}
-            </datalist>
-            <select value={model} onChange={(e) => setModel(e.target.value)}>
-              {modelNames.map((m) => (
-                <option key={m} value={m}>{m.toUpperCase()}</option>
-              ))}
-            </select>
-            <button onClick={() => run()} disabled={loading || !query.trim()}>
-              {loading ? "..." : "Прогнозувати"}
-            </button>
-          </div>
-
-          <div className="examples">
-            {EXAMPLES.map((name) => (
-              <button
-                key={name}
-                className="chip"
-                onClick={() => {
-                  setMode("name");
-                  setQuery(name);
-                  run(name, "name");
-                }}
-              >
-                {name}
+        {tab === "predict" && (
+          <>
+            <div className="examples">
+              <button className={`chip ${mode === "name" ? "active" : ""}`} onClick={() => setMode("name")}>
+                За назвою
               </button>
-            ))}
-            <button className="chip accent" onClick={random}>✦ Випадкова з ESOL</button>
-            <button className="chip accent" onClick={() => setTab("library")}>Усі молекули →</button>
-          </div>
-
-          {error && <div className="error">{error}</div>}
-
-          {result && (
-            <div className="grid">
-              <div className="card">
-                <h3>Структура</h3>
-                {result.name && <div className="mol-name">{result.name}</div>}
-                <div dangerouslySetInnerHTML={{ __html: result.svg }} />
-                <p className="muted small">Хімічне креслення для людини (RDKit).</p>
-              </div>
-              <div className="card">
-                <h3>Граф (атоми та зв'язки)</h3>
-                <GraphView atoms={result.atoms} bonds={result.bonds} />
-                <p className="muted small">
-                  Те, що бачить нейромережа: вузли це атоми, ребра це зв'язки. Наведіть на атом.
-                </p>
-              </div>
-              {shown.map((ds, i) => (
-                <ResultCard
-                  key={ds}
-                  ds={ds}
-                  result={result}
-                  rmse={datasets[ds]?.models[model]?.rmse}
-                  showSmiles={i === 0}
-                />
-              ))}
+              <button className={`chip ${mode === "smiles" ? "active" : ""}`} onClick={() => setMode("smiles")}>
+                SMILES
+              </button>
             </div>
-          )}
-        </>
-      )}
+
+            <div className="controls">
+              <input
+                list={mode === "name" ? "names" : undefined}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && run()}
+                placeholder={
+                  mode === "name"
+                    ? "Назва: етанол, аспірин, ibuprofen..."
+                    : "Введіть SMILES, наприклад CCO"
+                }
+              />
+              <datalist id="names">
+                {names.map((n) => <option key={n} value={n} />)}
+              </datalist>
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                {modelNames.map((m) => (
+                  <option key={m} value={m}>{m.toUpperCase()}</option>
+                ))}
+              </select>
+              <button onClick={() => run()} disabled={loading || !query.trim()}>
+                {loading ? "..." : "Прогнозувати"}
+              </button>
+            </div>
+
+            <div className="examples">
+              {EXAMPLES.map((name) => (
+                <button
+                  key={name}
+                  className="chip"
+                  onClick={() => {
+                    setMode("name");
+                    setQuery(name);
+                    run(name, "name");
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+              <button className="chip accent" onClick={random}>✦ Випадкова з ESOL</button>
+              <button className="chip accent" onClick={() => setTab("library")}>Усі молекули →</button>
+            </div>
+
+            {error && <div className="error">{error}</div>}
+
+            {result && (
+              <div className="grid">
+                <div className="card">
+                  <h3>Структура</h3>
+                  {result.name && <div className="mol-name">{result.name}</div>}
+                  <div dangerouslySetInnerHTML={{ __html: result.svg }} />
+                  <p className="muted small">Хімічне креслення для людини (RDKit).</p>
+                </div>
+                <div className="card">
+                  <h3>Граф (атоми та зв'язки)</h3>
+                  <GraphView atoms={result.atoms} bonds={result.bonds} />
+                  <p className="muted small">
+                    Те, що бачить нейромережа: вузли це атоми, ребра це зв'язки. Наведіть на атом.
+                  </p>
+                </div>
+                {shown.map((ds, i) => (
+                  <ResultCard
+                    key={ds}
+                    ds={ds}
+                    result={result}
+                    rmse={datasets[ds]?.models[model]?.rmse}
+                    showSmiles={i === 0}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
 }

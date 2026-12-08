@@ -17,6 +17,9 @@ export const getNames = () => request("/names");
 export const resolveName = (query) => request(`/resolve?query=${encodeURIComponent(query)}`);
 export const getLibrary = () => request("/library");
 export const getRandom = () => request("/random");
+export const getHistory = () => request("/history");
+export const deleteHistory = (id) => request(`/history/${id}`, { method: "DELETE" });
+export const clearHistory = () => request("/history", { method: "DELETE" });
 
 export const predict = (smiles, model) =>
     request("/predict", {

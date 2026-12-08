@@ -2,7 +2,7 @@ const STAR =
   "M50 0 C54 34 66 46 100 50 C66 54 54 66 50 100 C46 66 34 54 0 50 C34 46 46 34 50 0 Z";
 
 const STARS = [
-  { top: "5%", left: "3%", size: 110, delay: 0, glow: "#ff7ad9" },
+    { top: "58%", left: "7%", size: 60, delay: 3, glow: "#ffd166" },
   { top: "12%", right: "5%", size: 70, delay: 1.5, glow: "#6ff3ff" },
   { top: "58%", left: "-1%", size: 60, delay: 3, glow: "#ffd166" },
   { bottom: "6%", right: "4%", size: 130, delay: 2, glow: "#a78bfa" },
