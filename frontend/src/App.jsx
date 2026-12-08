@@ -1,27 +1,21 @@
 import { useEffect, useState } from "react";
-import { getModels, predict } from "./api";
-import GraphView from "./GraphView";
+import { getModels, getNames, getRandom, predict, resolveName } from "./api";
+import Analytics from "./Analytics";
 import Decor from "./Decor";
+import GraphView from "./GraphView";
+import Library from "./Library";
+import { PROPS } from "./props";
+import ResultCard from "./ResultCard";
 import "./App.css";
 
-const EXAMPLES = {
-  Ethanol: "CCO",
-  Benzene: "c1ccccc1",
-  Naphthalene: "c1ccc2ccccc2c1",
-  Aspirin: "CC(=O)Oc1ccccc1C(=O)O",
-  Caffeine: "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
-};
-
-function solubilityClass(logS) {
-  if (logS > -1) return "highly soluble";
-  if (logS > -3) return "soluble";
-  if (logS > -5) return "slightly soluble";
-  return "poorly soluble";
-}
+const EXAMPLES = ["Етанол", "Бензол", "Нафталін", "Аспірин", "Кофеїн"];
 
 export default function App() {
-  const [smiles, setSmiles] = useState("CCO");
-  const [models, setModels] = useState({});
+  const [tab, setTab] = useState("predict");
+  const [mode, setMode] = useState("name"); // name | smiles
+  const [query, setQuery] = useState("Етанол");
+  const [names, setNames] = useState([]);
+  const [datasets, setDatasets] = useState({});
   const [model, setModel] = useState("gine");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
@@ -30,17 +24,22 @@ export default function App() {
   useEffect(() => {
     getModels()
       .then((d) => {
-        setModels(d.models);
+        setDatasets(d.datasets);
         setModel(d.default);
       })
-      .catch(() => setError("Backend is not reachable"));
+      .catch(() => setError("Бекенд недоступний"));
+    getNames().then(setNames).catch(() => { });
   }, []);
 
-  async function run(s = smiles) {
+  const modelNames = Object.keys(Object.values(datasets)[0]?.models || {});
+
+  async function run(value = query, m = mode) {
     setLoading(true);
     setError("");
     try {
-      setResult(await predict(s.trim(), model));
+      // in name mode: name -> SMILES first, then predict
+      const smiles = m === "name" ? (await resolveName(value)).smiles : value.trim();
+      setResult(await predict(smiles, model));
     } catch (e) {
       setError(e.message);
       setResult(null);
@@ -49,81 +48,124 @@ export default function App() {
     }
   }
 
-  const metrics = models[model]?.rmse;
+  // open a known molecule on the prediction tab
+  function open(smiles, label) {
+    setTab("predict");
+    setMode(label ? "name" : "smiles");
+    setQuery(label || smiles);
+    run(smiles, "smiles");
+  }
+
+  async function random() {
+    try {
+      open((await getRandom()).smiles);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  const shown = result ? Object.keys(PROPS).filter((ds) => result.properties[ds]) : [];
 
   return (
     <div className="app">
-
       <Decor />
-      <h1>Molecule solubility predictor</h1>
-      <p className="sub">Graph neural network trained on ESOL (log solubility in water)</p>
+      <h1>Прогноз властивостей молекул</h1>
+      <p className="sub">Графові нейронні мережі, навчені на ESOL (розчинність) та Lipophilicity (ліпофільність)</p>
 
-      <div className="controls">
-        <input
-          value={smiles}
-          onChange={(e) => setSmiles(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && run()}
-          placeholder="Enter SMILES, e.g. CCO"
-        />
-        <select value={model} onChange={(e) => setModel(e.target.value)}>
-          {Object.keys(models).map((m) => (
-            <option key={m} value={m}>{m.toUpperCase()}</option>
-          ))}
-        </select>
-        <button onClick={() => run()} disabled={loading || !smiles.trim()}>
-          {loading ? "..." : "Predict"}
-        </button>
-      </div>
-
-      <div className="examples">
-        {Object.entries(EXAMPLES).map(([name, s]) => (
-          <button
-            key={name}
-            className="chip"
-            onClick={() => {
-              setSmiles(s);
-              run(s);
-            }}
-          >
-            {name}
+      <nav className="tabs">
+        {[["predict", "Прогноз"], ["library", "Бібліотека"], ["analytics", "Аналітика"]].map(([id, label]) => (
+          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>
+            {label}
           </button>
         ))}
-      </div>
+      </nav>
 
-      {error && <div className="error">{error}</div>}
+      {tab === "analytics" && <Analytics onPick={(s) => open(s)} />}
+      {tab === "library" && <Library onPick={open} />}
 
-      {result && (
-        <div className="grid">
-          <div className="card">
-            <h3>Structure</h3>
-            <div dangerouslySetInnerHTML={{ __html: result.svg }} />
+      {tab === "predict" && (
+        <>
+          <div className="examples">
+            <button className={`chip ${mode === "name" ? "active" : ""}`} onClick={() => setMode("name")}>
+              За назвою
+            </button>
+            <button className={`chip ${mode === "smiles" ? "active" : ""}`} onClick={() => setMode("smiles")}>
+              SMILES
+            </button>
           </div>
-          <div className="card">
-            <h3>Graph (atoms and bonds)</h3>
-            <GraphView atoms={result.atoms} bonds={result.bonds} />
+
+          <div className="controls">
+            <input
+              list={mode === "name" ? "names" : undefined}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && run()}
+              placeholder={
+                mode === "name"
+                  ? "Назва: етанол, аспірин, ibuprofen..."
+                  : "Введіть SMILES, наприклад CCO"
+              }
+            />
+            <datalist id="names">
+              {names.map((n) => <option key={n} value={n} />)}
+            </datalist>
+            <select value={model} onChange={(e) => setModel(e.target.value)}>
+              {modelNames.map((m) => (
+                <option key={m} value={m}>{m.toUpperCase()}</option>
+              ))}
+            </select>
+            <button onClick={() => run()} disabled={loading || !query.trim()}>
+              {loading ? "..." : "Прогнозувати"}
+            </button>
           </div>
-          <div className="card wide">
-            <h3>Prediction</h3>
-            <div className="big">{result.log_solubility.toFixed(2)}</div>
-            <div className="muted">
-              log S (mol/L) · {solubilityClass(result.log_solubility)}
+
+          <div className="examples">
+            {EXAMPLES.map((name) => (
+              <button
+                key={name}
+                className="chip"
+                onClick={() => {
+                  setMode("name");
+                  setQuery(name);
+                  run(name, "name");
+                }}
+              >
+                {name}
+              </button>
+            ))}
+            <button className="chip accent" onClick={random}>✦ Випадкова з ESOL</button>
+            <button className="chip accent" onClick={() => setTab("library")}>Усі молекули →</button>
+          </div>
+
+          {error && <div className="error">{error}</div>}
+
+          {result && (
+            <div className="grid">
+              <div className="card">
+                <h3>Структура</h3>
+                {result.name && <div className="mol-name">{result.name}</div>}
+                <div dangerouslySetInnerHTML={{ __html: result.svg }} />
+                <p className="muted small">Хімічне креслення для людини (RDKit).</p>
+              </div>
+              <div className="card">
+                <h3>Граф (атоми та зв'язки)</h3>
+                <GraphView atoms={result.atoms} bonds={result.bonds} />
+                <p className="muted small">
+                  Те, що бачить нейромережа: вузли це атоми, ребра це зв'язки. Наведіть на атом.
+                </p>
+              </div>
+              {shown.map((ds, i) => (
+                <ResultCard
+                  key={ds}
+                  ds={ds}
+                  result={result}
+                  rmse={datasets[ds]?.models[model]?.rmse}
+                  showSmiles={i === 0}
+                />
+              ))}
             </div>
-            <table>
-              <tbody>
-                <tr><td>Solubility</td><td>{result.solubility_g_per_l.toPrecision(3)} g/L</td></tr>
-                <tr><td>Molecular weight</td><td>{result.mol_weight.toFixed(2)} g/mol</td></tr>
-                <tr><td>Atoms / bonds</td><td>{result.atoms.length} / {result.bonds.length}</td></tr>
-                <tr><td>Model</td><td>{result.model.toUpperCase()}</td></tr>
-                {metrics && (
-                  <tr>
-                    <td>Model test RMSE</td>
-                    <td>{metrics.mean.toFixed(2)} ± {metrics.std.toFixed(2)}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+          )}
+        </>
       )}
     </div>
   );

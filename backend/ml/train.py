@@ -8,7 +8,7 @@ import torch.nn.functional as F
 from sklearn.metrics import r2_score
 from torch_geometric.loader import DataLoader
 
-from ml.dataset import load_esol, split_esol
+from ml.dataset import DATASETS, load_dataset, split_data
 from ml.models import GNN
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -40,9 +40,9 @@ def evaluate(model, loader, mean, std):
     return metrics(y, p)
 
 
-def run(kind, graphs, seed, epochs, lr=1e-3, batch_size=64):
+def run(kind, graphs, seed, epochs, split, lr=1e-3, batch_size=64):
     torch.manual_seed(seed)
-    train, val, test = split_esol(graphs, seed)
+    train, val, test = split_data(graphs, split, seed)
 
     # target normalization uses train statistics only
     y_train = torch.cat([d.y for d in train])
@@ -103,45 +103,51 @@ def main():
     ap.add_argument("--epochs", type=int, default=150)
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--models", nargs="+", default=MODELS)
+    ap.add_argument("--datasets", nargs="+", default=["esol"], choices=list(DATASETS))
+    ap.add_argument("--splits", nargs="+", default=["random"], choices=["random", "scaffold"])
     args = ap.parse_args()
 
-    graphs = load_esol()
     os.makedirs("checkpoints", exist_ok=True)
     os.makedirs("results", exist_ok=True)
-    summary, details = {}, {}
 
-    for kind in args.models:
-        runs = []
-        for seed in range(args.seeds):
-            r = run(kind, graphs, seed, args.epochs)
-            runs.append(r)
-            print(f"{kind} seed {seed}: val {r['val_rmse']:.3f} | test rmse {r['test']['rmse']:.3f}")
+    for ds in args.datasets:
+        graphs = load_dataset(ds)
+        for split in args.splits:
+            print(f"\n=== {ds} / {split} split ===")
+            summary, details = {}, {}
+            for kind in args.models:
+                runs = []
+                for seed in range(args.seeds):
+                    r = run(kind, graphs, seed, args.epochs, split)
+                    runs.append(r)
+                    print(f"{kind} seed {seed}: val {r['val_rmse']:.3f} | test rmse {r['test']['rmse']:.3f}")
 
-        summary[kind] = {
-            m: {
-                "mean": float(np.mean([r["test"][m] for r in runs])),
-                "std": float(np.std([r["test"][m] for r in runs])),
-            }
-            for m in ("rmse", "mae", "r2")
-        }
-        # the run with the best validation score is used by the API and the plots
-        best = min(runs, key=lambda r: r["val_rmse"])
-        best["ckpt"]["metrics"] = summary[kind]
-        torch.save(best["ckpt"], os.path.join("checkpoints", f"{kind}.pt"))
-        details[kind] = {"history": best["history"], "preds": best["preds"]}
+                summary[kind] = {
+                    m: {
+                        "mean": float(np.mean([r["test"][m] for r in runs])),
+                        "std": float(np.std([r["test"][m] for r in runs])),
+                    }
+                    for m in ("rmse", "mae", "r2")
+                }
+                best = min(runs, key=lambda r: r["val_rmse"])
+                details[kind] = {"history": best["history"], "preds": best["preds"]}
+                # the API serves models trained on the random split
+                if split == "random":
+                    best["ckpt"]["metrics"] = summary[kind]
+                    torch.save(best["ckpt"], os.path.join("checkpoints", f"{ds}_{kind}.pt"))
 
-    with open(os.path.join("results", "esol_comparison.json"), "w") as f:
-        json.dump(summary, f, indent=2)
-    with open(os.path.join("results", "esol_details.json"), "w") as f:
-        json.dump(details, f)
+            with open(os.path.join("results", f"{ds}_{split}_comparison.json"), "w") as f:
+                json.dump(summary, f, indent=2)
+            with open(os.path.join("results", f"{ds}_{split}_details.json"), "w") as f:
+                json.dump(details, f)
 
-    print("\nmodel | RMSE | MAE | R2")
-    for kind, s in summary.items():
-        print(
-            f"{kind:5s} | {s['rmse']['mean']:.3f}±{s['rmse']['std']:.3f}"
-            f" | {s['mae']['mean']:.3f}±{s['mae']['std']:.3f}"
-            f" | {s['r2']['mean']:.3f}±{s['r2']['std']:.3f}"
-        )
+            print("\nmodel | RMSE | MAE | R2")
+            for kind, s in summary.items():
+                print(
+                    f"{kind:5s} | {s['rmse']['mean']:.3f}±{s['rmse']['std']:.3f}"
+                    f" | {s['mae']['mean']:.3f}±{s['mae']['std']:.3f}"
+                    f" | {s['r2']['mean']:.3f}±{s['r2']['std']:.3f}"
+                )
 
 
 if __name__ == "__main__":

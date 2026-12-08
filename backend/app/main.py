@@ -1,8 +1,12 @@
-from pathlib import Path
-import torch
 import json
 import random
+import urllib.error
+import urllib.parse
+import urllib.request
 import pandas as pd
+from pathlib import Path
+
+import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -10,16 +14,15 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, Descriptors
 from rdkit.Chem.Draw import rdMolDraw2D
 from torch_geometric.data import Batch
+
+from app.names import LIBRARY, UA_NAMES
+from ml.dataset import DATASETS, read_table
 from ml.featurize import smiles_to_graph
 from ml.models import GNN
-import urllib.error
-import urllib.parse
-import urllib.request
-from ml.dataset import TARGET
-from app.names import LIBRARY, UA_NAMES
 
-CKPT_DIR = Path(__file__).resolve().parent.parent / "checkpoints"
-RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
+ROOT = Path(__file__).resolve().parent.parent
+CKPT_DIR = ROOT / "checkpoints"
+RESULTS_DIR = ROOT / "results"
 DEFAULT_MODEL = "gine"
 
 app = FastAPI(title="mol-gnn API")
@@ -30,56 +33,69 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# load all trained checkpoints once at startup
-MODELS = {}
+MODELS = {}    # dataset -> kind -> loaded model
+MEASURED = {}  # dataset -> canonical SMILES -> measured value
+LIB_CACHE = []
+ESOL_NAMES = {}  # canonical SMILES -> compound name from ESOL
+PUBCHEM_CACHE = {}
+
 
 @app.on_event("startup")
 def load_models():
+    # checkpoint files are named <dataset>_<kind>.pt
     for path in CKPT_DIR.glob("*.pt"):
+        ds, _, kind = path.stem.partition("_")
+        if ds not in DATASETS or not kind:
+            continue
         ckpt = torch.load(path, map_location="cpu")
         model = GNN(**ckpt["config"])
         model.load_state_dict(ckpt["state"])
         model.eval()
-        MODELS[path.stem] = {
+        MODELS.setdefault(ds, {})[kind] = {
             "model": model,
             "mean": ckpt["mean"],
             "std": ckpt["std"],
             "metrics": ckpt.get("metrics"),
         }
-        load_measured()
+    load_measured()
+
+
+def load_measured():
+    for ds in DATASETS:
+        df = read_table(ds, download=False)
+        if df is None:
+            continue
+        table = MEASURED.setdefault(ds, {})
+        for smi, y in zip(df["smiles"], df["y"]):
+            mol = Chem.MolFromSmiles(smi.strip())
+            if mol is not None:
+                table[Chem.MolToSmiles(mol)] = float(y)
+
+        path = ROOT / "data" / "esol.csv"
+    if path.exists():
+        df = pd.read_csv(path)
+        for smi, name in zip(df["smiles"], df["Compound ID"]):
+            mol = Chem.MolFromSmiles(smi.strip())
+            if mol is not None:
+                ESOL_NAMES[Chem.MolToSmiles(mol)] = str(name)
 
 
 class PredictRequest(BaseModel):
     smiles: str
     model: str = DEFAULT_MODEL
 
-MEASURED = {}  # canonical SMILES -> measured logS from ESOL
-LIB_CACHE = []
-
-
-def load_measured():
-    path = CKPT_DIR.parent / "data" / "esol.csv"
-    if not path.exists():
-        return
-    df = pd.read_csv(path)
-    for smi, y in zip(df["smiles"], df[TARGET]):
-        mol = Chem.MolFromSmiles(smi.strip())
-        if mol is not None:
-            MEASURED[Chem.MolToSmiles(mol)] = float(y)
-
 
 def draw_svg(mol, w, h):
     drawer = rdMolDraw2D.MolDraw2DSVG(w, h)
     opts = drawer.drawOptions()
     rdMolDraw2D.SetDarkMode(opts)
-    opts.clearBackground = False
+    opts.clearBackground = False  # transparent, so the glass card shows through
     drawer.DrawMolecule(mol)
     drawer.FinishDrawing()
     return drawer.GetDrawingText()
 
 
 def describe_molecule(mol):
-    # 2D layout and SVG drawing for the frontend
     AllChem.Compute2DCoords(mol)
     conf = mol.GetConformer()
     atoms = [
@@ -99,18 +115,47 @@ def describe_molecule(mol):
         }
         for b in mol.GetBonds()
     ]
-    
     return atoms, bonds, draw_svg(mol, 400, 300)
 
 
 @app.get("/models")
 def list_models():
-    return {"default": DEFAULT_MODEL, "models": {k: v["metrics"] for k, v in MODELS.items()}}
+    return {
+        "default": DEFAULT_MODEL,
+        "datasets": {
+            ds: {"models": {k: v["metrics"] for k, v in ms.items()}}
+            for ds, ms in MODELS.items()
+        },
+    }
+
+def find_name(canon):
+    # 1) local library (Ukrainian), 2) ESOL (English), 3) PubChem by SMILES
+    for n, s in UA_NAMES.items():
+        m = Chem.MolFromSmiles(s)
+        if m is not None and Chem.MolToSmiles(m) == canon:
+            return n.capitalize()
+    if canon in ESOL_NAMES:
+        return ESOL_NAMES[canon]
+    if canon in PUBCHEM_CACHE:
+        return PUBCHEM_CACHE[canon]
+
+    name = None
+    try:
+        url = (
+            "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/"
+            f"{urllib.parse.quote(canon, safe='')}/property/Title/JSON"
+        )
+        with urllib.request.urlopen(url, timeout=4) as r:
+            name = json.load(r)["PropertyTable"]["Properties"][0].get("Title")
+    except Exception:
+        pass  # offline or unknown molecule: show no name
+    PUBCHEM_CACHE[canon] = name
+    return name
 
 
 @app.post("/predict")
 def predict(req: PredictRequest):
-    if req.model not in MODELS:
+    if not MODELS or any(req.model not in ms for ms in MODELS.values()):
         raise HTTPException(404, f"Модель '{req.model}' не знайдено")
     smiles = req.smiles.strip()
     mol = Chem.MolFromSmiles(smiles)
@@ -118,53 +163,30 @@ def predict(req: PredictRequest):
         raise HTTPException(422, "Некоректний SMILES")
 
     graph = Batch.from_data_list([smiles_to_graph(smiles)])
+    canon = Chem.MolToSmiles(mol)
+    props = {}
     with torch.no_grad():
-        all_models = {
-            k: v["model"](graph).item() * v["std"] + v["mean"] for k, v in MODELS.items()
-        }
-    log_s = all_models[req.model]
+        for ds, ms in MODELS.items():
+            all_models = {k: v["model"](graph).item() * v["std"] + v["mean"] for k, v in ms.items()}
+            props[ds] = {
+                "value": all_models[req.model],
+                "all_models": all_models,
+                "measured": MEASURED.get(ds, {}).get(canon),
+            }
 
     atoms, bonds, svg = describe_molecule(mol)
-    mol_weight = Descriptors.MolWt(mol)
     return {
         "smiles": smiles,
+        "name": find_name(canon),
         "model": req.model,
-        "log_solubility": log_s,
-        "solubility_g_per_l": 10**log_s * mol_weight,
-        "mol_weight": mol_weight,
-        "all_models": all_models,
-        "measured": MEASURED.get(Chem.MolToSmiles(mol)),
+        "mol_weight": Descriptors.MolWt(mol),
+        "crippen_logp": Descriptors.MolLogP(mol),  # empirical reference, no ML
+        "properties": props,
         "atoms": atoms,
         "bonds": bonds,
         "svg": svg,
     }
 
-
-@app.get("/library")
-def library():
-    if not LIB_CACHE:
-        for cat, items in LIBRARY.items():
-            LIB_CACHE.append(
-                {
-                    "category": cat,
-                    "items": [
-                        {
-                            "name": n.capitalize(),
-                            "smiles": s,
-                            "svg": draw_svg(Chem.MolFromSmiles(s), 200, 140),
-                        }
-                        for n, s in items.items()
-                    ],
-                }
-            )
-    return LIB_CACHE
-
-
-@app.get("/random")
-def random_molecule():
-    if not MEASURED:
-        raise HTTPException(404, "Датасет ESOL не знайдено")
-    return {"smiles": random.choice(list(MEASURED))}
 
 @app.get("/names")
 def names():
@@ -202,13 +224,54 @@ def resolve(query: str):
             return {"smiles": props[key], "source": "pubchem"}
     raise HTTPException(502, "PubChem повернув несподівану відповідь")
 
-@app.get("/analytics")
-def analytics():
-    summary_path = RESULTS_DIR / "esol_comparison.json"
-    details_path = RESULTS_DIR / "esol_details.json"
-    if not (summary_path.exists() and details_path.exists()):
+
+@app.get("/library")
+def library():
+    if not LIB_CACHE:
+        for cat, items in LIBRARY.items():
+            LIB_CACHE.append(
+                {
+                    "category": cat,
+                    "items": [
+                        {
+                            "name": n.capitalize(),
+                            "smiles": s,
+                            "svg": draw_svg(Chem.MolFromSmiles(s), 200, 140),
+                        }
+                        for n, s in items.items()
+                    ],
+                }
+            )
+    return LIB_CACHE
+
+
+@app.get("/random")
+def random_molecule():
+    pool = MEASURED.get("esol") or next(iter(MEASURED.values()), None)
+    if not pool:
+        raise HTTPException(404, "Датасет не знайдено")
+    return {"smiles": random.choice(list(pool))}
+
+
+@app.get("/analytics/summary")
+def analytics_summary():
+    # {dataset: {split: {model: metrics}}} for every finished experiment
+    out = {}
+    for p in RESULTS_DIR.glob("*_*_comparison.json"):
+        parts = p.stem.split("_")
+        if len(parts) != 3 or parts[0] not in DATASETS or parts[1] not in ("random", "scaffold"):
+            continue  # ignore files with unexpected names
+        out.setdefault(parts[0], {})[parts[1]] = json.loads(p.read_text())
+    if not out:
         raise HTTPException(404, "Результатів ще немає: спочатку запустіть навчання")
-    return {
-        "summary": json.loads(summary_path.read_text()),
-        "details": json.loads(details_path.read_text()),
-    }
+    return out
+
+
+@app.get("/analytics/details")
+def analytics_details(dataset: str, split: str):
+    if dataset not in DATASETS or split not in ("random", "scaffold"):
+        raise HTTPException(422, "Невідомий датасет або розбиття")
+    path = RESULTS_DIR / f"{dataset}_{split}_details.json"
+    if not path.exists():
+        raise HTTPException(404, "Результатів для цього експерименту ще немає")
+    return json.loads(path.read_text())
